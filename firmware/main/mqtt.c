@@ -22,7 +22,7 @@
 #include "led.h"
 #include "cJSON.h"
 #include "esp_ota_ops.h"
-#include "mbedtls/md.h"
+#include <string.h>
 
 /*==============================================================================
  Local Define
@@ -92,6 +92,20 @@ static mqtt_state_t mqtt_state = MQTT_DEINIT;
 static uint16_t mqtt_sent_count = 0;
 static uint16_t mqtt_sensors_count = 0;
 
+/* MQTT diagnostic correlation: enqueue message ID -> topic/QoS. */
+#define MQTT_DIAG_TRACKED_MESSAGES 96
+typedef struct
+{
+    int msg_id;
+    char topic[96];
+    uint8_t qos;
+    uint8_t used;
+} mqtt_diag_message_t;
+
+static mqtt_diag_message_t mqtt_diag_messages[MQTT_DIAG_TRACKED_MESSAGES] = {0};
+static uint32_t mqtt_diag_send_started_ms = 0;
+static uint32_t mqtt_diag_connect_started_ms = 0;
+
 static mqtt_topic_t mqtt_topics = {0};
 static EventGroupHandle_t mqtt_event_group = NULL;
 static esp_mqtt_connect_return_code_t last_return_code = 0;
@@ -110,6 +124,69 @@ static void log_error_if_nonzero(const char *message, int error_code)
     {
         ESP_LOGE(TAG, "Last error %s: 0x%x", message, error_code);
     }
+}
+
+static void mqtt_diag_track(int msg_id, const char *topic, uint8_t qos)
+{
+    if (msg_id < 0 || topic == NULL)
+    {
+        return;
+    }
+
+    for (int i = 0; i < MQTT_DIAG_TRACKED_MESSAGES; i++)
+    {
+        if (!mqtt_diag_messages[i].used)
+        {
+            mqtt_diag_messages[i].msg_id = msg_id;
+            mqtt_diag_messages[i].qos = qos;
+            snprintf(mqtt_diag_messages[i].topic, sizeof(mqtt_diag_messages[i].topic), "%s", topic);
+            mqtt_diag_messages[i].used = 1;
+            ESP_LOGI(TAG, "PUBLISH QUEUED: msg_id=%d qos=%u topic=%s",
+                     msg_id, qos, mqtt_diag_messages[i].topic);
+            return;
+        }
+    }
+
+    ESP_LOGW(TAG, "MQTT diagnostic table full; cannot track msg_id=%d topic=%s",
+             msg_id, topic);
+}
+
+static void mqtt_diag_ack(int msg_id)
+{
+    for (int i = 0; i < MQTT_DIAG_TRACKED_MESSAGES; i++)
+    {
+        if (mqtt_diag_messages[i].used && mqtt_diag_messages[i].msg_id == msg_id)
+        {
+            ESP_LOGI(TAG, "PUBLISH ACK: msg_id=%d qos=%u topic=%s",
+                     msg_id, mqtt_diag_messages[i].qos, mqtt_diag_messages[i].topic);
+            mqtt_diag_messages[i].used = 0;
+            return;
+        }
+    }
+
+    ESP_LOGW(TAG, "PUBLISH ACK received for untracked msg_id=%d", msg_id);
+}
+
+static void mqtt_diag_log_pending(void)
+{
+    uint16_t pending = 0;
+    for (int i = 0; i < MQTT_DIAG_TRACKED_MESSAGES; i++)
+    {
+        if (mqtt_diag_messages[i].used)
+        {
+            ESP_LOGE(TAG, "PUBLISH STILL PENDING: msg_id=%d qos=%u topic=%s",
+                     mqtt_diag_messages[i].msg_id,
+                     mqtt_diag_messages[i].qos,
+                     mqtt_diag_messages[i].topic);
+            pending++;
+        }
+    }
+    ESP_LOGE(TAG, "MQTT diagnostic pending count=%u", pending);
+}
+
+static void mqtt_diag_clear(void)
+{
+    memset(mqtt_diag_messages, 0, sizeof(mqtt_diag_messages));
 }
 
 static void mqtt_remove_plus(char *topic)
@@ -360,6 +437,15 @@ uint8_t mqtt_prepare_publish(linky_data_t *linkydata)
         mqtt_topic_comliance(topic, sizeof(topic));
         int ret = esp_mqtt_client_enqueue(mqtt_client, topic, strValue, 0, MQTT_QOS, 0, true);
         ESP_LOGI(TAG, "Prepared \"%s\" = \"%s\"", topic, strValue);
+        if (ret >= 0)
+        {
+            mqtt_diag_track(ret, topic, MQTT_QOS);
+        }
+        else
+        {
+            ESP_LOGE(TAG, "PUBLISH ENQUEUE FAILED: topic=%s ret=%d outbox=%d bytes",
+                     topic, ret, esp_mqtt_client_get_outbox_size(mqtt_client));
+        }
 
 #ifdef MQTT_DEBUG
         mqtt_messages[mqtt_messages_count++].id = ret;
@@ -485,7 +571,15 @@ void mqtt_setup_ha_discovery(bool with_delete)
             {
                 rw->reported = HA_REPORT_STATE_DELETED;
                 ESP_LOGW(TAG, "Delete %s", config_topic);
-                esp_mqtt_client_enqueue(mqtt_client, config_topic, "", 0, 1, 0, true);
+                int msg_id = esp_mqtt_client_enqueue(mqtt_client, config_topic, "", 0, 1, 0, true);
+                if (msg_id >= 0)
+                {
+                    mqtt_diag_track(msg_id, config_topic, 1);
+                }
+                else
+                {
+                    ESP_LOGE(TAG, "HA DELETE ENQUEUE FAILED: topic=%s ret=%d", config_topic, msg_id);
+                }
             }
         }
         else
@@ -494,7 +588,15 @@ void mqtt_setup_ha_discovery(bool with_delete)
             {
                 ESP_LOGW(TAG, "Create %s", config_topic);
                 rw->reported = HA_REPORT_STATE_REPORTED;
-                esp_mqtt_client_enqueue(mqtt_client, config_topic, mqtt_buffer, 0, 2, 1, true);
+                int msg_id = esp_mqtt_client_enqueue(mqtt_client, config_topic, mqtt_buffer, 0, 2, 1, true);
+                if (msg_id >= 0)
+                {
+                    mqtt_diag_track(msg_id, config_topic, 2);
+                }
+                else
+                {
+                    ESP_LOGE(TAG, "HA CONFIG ENQUEUE FAILED: topic=%s ret=%d", config_topic, msg_id);
+                }
             }
             else
             {
@@ -515,6 +617,9 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
     switch ((esp_mqtt_event_id_t)event_id)
     {
     case MQTT_EVENT_CONNECTED:
+        ESP_LOGI(TAG, "BROKER CONNECTED: client_id=%s connect_time=%" PRIu32 " ms",
+                 mqtt_topics.name,
+                 mqtt_diag_connect_started_ms ? ((uint32_t)MILLIS - mqtt_diag_connect_started_ms) : 0);
         if (mqtt_event_group)
         {
             xEventGroupSetBits(mqtt_event_group, BIT0);
@@ -530,18 +635,31 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
             {
                 char topic[150];
                 snprintf(topic, sizeof(topic), "%s/%s", config_values.mqtt.topic, linky_label_list[i].label);
-                esp_mqtt_client_subscribe(mqtt_client, topic, 1);
-                ESP_LOGI(TAG, "Subscribing to %s", topic);
+                int sub_id = esp_mqtt_client_subscribe(mqtt_client, topic, 1);
+                ESP_LOGI(TAG, "SUBSCRIBE REQUEST: msg_id=%d topic=%s qos=1", sub_id, topic);
+                if (sub_id < 0)
+                {
+                    ESP_LOGE(TAG, "SUBSCRIBE FAILED: topic=%s ret=%d", topic, sub_id);
+                }
             }
         }
         if (config_values.mode == MODE_MQTT_HA && strlen(mqtt_topics.ha_identifier_topic) > 0)
         {
-            ESP_LOGI(TAG, "Subscribing to identifier %s", mqtt_topics.ha_identifier_topic);
-            esp_mqtt_client_subscribe(mqtt_client, mqtt_topics.ha_identifier_topic, 1);
+            int sub_id = esp_mqtt_client_subscribe(mqtt_client, mqtt_topics.ha_identifier_topic, 1);
+            ESP_LOGI(TAG, "IDENTIFIER SUBSCRIBE REQUEST: msg_id=%d topic=%s qos=1",
+                     sub_id, mqtt_topics.ha_identifier_topic);
+            if (sub_id < 0)
+            {
+                ESP_LOGE(TAG, "IDENTIFIER SUBSCRIBE FAILED: ret=%d", sub_id);
+            }
         }
 
         break;
     case MQTT_EVENT_DISCONNECTED:
+        ESP_LOGW(TAG, "BROKER DISCONNECTED: state=%d outbox=%d bytes last_error_type=%d return_code=%d",
+                 mqtt_state,
+                 mqtt_client ? esp_mqtt_client_get_outbox_size(mqtt_client) : -1,
+                 last_error_type, last_return_code);
         if (mqtt_event_group)
         {
             xEventGroupSetBits(mqtt_event_group, BIT1);
@@ -553,11 +671,13 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
         break;
 
     case MQTT_EVENT_SUBSCRIBED:
+        ESP_LOGI(TAG, "SUBSCRIBE ACK: msg_id=%d", event->msg_id);
         break;
     case MQTT_EVENT_UNSUBSCRIBED:
         ESP_LOGI(TAG, "MQTT_EVENT_UNSUBSCRIBED, msg_id=%d", event->msg_id);
         break;
     case MQTT_EVENT_PUBLISHED:
+        mqtt_diag_ack(event->msg_id);
 #ifdef MQTT_DEBUG
         for (int i = 0; i < mqtt_messages_count; i++)
         {
@@ -644,7 +764,11 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
     }
     break;
     case MQTT_EVENT_ERROR:
-        ESP_LOGI(TAG, "MQTT_EVENT_ERROR type=%d, code=%d, msgid=%d", event->error_handle->error_type, event->error_handle->connect_return_code, event->msg_id);
+        ESP_LOGE(TAG, "MQTT_EVENT_ERROR: type=%d connect_return_code=%d msg_id=%d outbox=%d bytes",
+                 event->error_handle->error_type,
+                 event->error_handle->connect_return_code,
+                 event->msg_id,
+                 mqtt_client ? esp_mqtt_client_get_outbox_size(mqtt_client) : -1);
 
         switch (event->error_handle->error_type)
         {
@@ -652,7 +776,12 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
             log_error_if_nonzero("reported from esp-tls", event->error_handle->esp_tls_last_esp_err);
             log_error_if_nonzero("reported from tls stack", event->error_handle->esp_tls_stack_err);
             log_error_if_nonzero("captured as transport's socket errno", event->error_handle->esp_transport_sock_errno);
-            ESP_LOGI(TAG, "Last errno string (%s)", strerror(event->error_handle->esp_transport_sock_errno));
+            ESP_LOGE(TAG, "Transport errno=%d (%s)",
+                     event->error_handle->esp_transport_sock_errno,
+                     strerror(event->error_handle->esp_transport_sock_errno));
+            ESP_LOGE(TAG, "TLS details: esp_err=0x%x tls_stack_err=0x%x",
+                     event->error_handle->esp_tls_last_esp_err,
+                     event->error_handle->esp_tls_stack_err);
             break;
 
         default:
@@ -689,8 +818,12 @@ int mqtt_init(void)
     snprintf(mqtt_topics.name, sizeof(mqtt_topics.name), MQTT_ID "_%s", efuse_values.mac_address + 6);
     snprintf(mqtt_topics.unique_id_base, sizeof(mqtt_topics.unique_id_base), "TICMeter_%s_", efuse_values.mac_address + 6);
     mqtt_state = MQTT_CONNECTING;
+    mqtt_diag_clear();
     char uri[200];
     snprintf(uri, sizeof(uri), "mqtt://%s:%d", config_values.mqtt.host, config_values.mqtt.port);
+    ESP_LOGI(TAG, "MQTT INIT: broker=%s:%d client_id=%s qos=%d timeout=%d ms",
+             config_values.mqtt.host, config_values.mqtt.port,
+             mqtt_topics.name, MQTT_QOS, MQTT_SEND_TIMEOUT);
     esp_mqtt_client_config_t mqtt_cfg = {
         // .session.message_retransmit_timeout = 500,
         .outbox.limit = 64 * 1024,
@@ -726,6 +859,10 @@ int mqtt_deinit()
 int mqtt_send()
 {
     esp_err_t err = ESP_OK;
+    mqtt_diag_send_started_ms = (uint32_t)MILLIS;
+    ESP_LOGI(TAG, "SEND CYCLE START: state=%d sensors=%d outbox=%d bytes",
+             mqtt_state, mqtt_sensors_count,
+             mqtt_client ? esp_mqtt_client_get_outbox_size(mqtt_client) : -1);
     if (wifi_state == WIFI_DISCONNECTED)
     {
         ESP_LOGE(TAG, "WIFI not connected: MQTT ERROR");
@@ -743,9 +880,13 @@ int mqtt_send()
 
     if (mqtt_state == MQTT_FAILED)
     {
-        ESP_LOGI(TAG, "MQTT Failed state: reconnecting...");
+        ESP_LOGW(TAG, "MQTT FAILED STATE: reconnecting; last_error_type=%d return_code=%d outbox=%d bytes",
+                 last_error_type, last_return_code,
+                 mqtt_client ? esp_mqtt_client_get_outbox_size(mqtt_client) : -1);
+        mqtt_diag_connect_started_ms = (uint32_t)MILLIS;
         mqtt_state = MQTT_CONNECTING;
         err = esp_mqtt_client_reconnect(mqtt_client);
+        ESP_LOGI(TAG, "MQTT RECONNECT REQUEST: result=0x%x", err);
         goto error;
     }
 
@@ -755,14 +896,19 @@ int mqtt_send()
         mqtt_init();
     }
 
+    mqtt_diag_connect_started_ms = (uint32_t)MILLIS;
+    ESP_LOGI(TAG, "BROKER CONNECT ATTEMPT: host=%s port=%d",
+             config_values.mqtt.host, config_values.mqtt.port);
     err = esp_mqtt_client_start(mqtt_client);
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Start failed with 0x%x", err);
+        ESP_LOGE(TAG, "CLIENT START FAILED: err=0x%x", err);
         goto error;
     }
 
-    ESP_LOGI(TAG, "Waiting for MQTT send done, outbox size: %d", esp_mqtt_client_get_outbox_size(mqtt_client));
+    ESP_LOGI(TAG, "CLIENT STARTED: outbox=%d bytes timeout=%d ms",
+             esp_mqtt_client_get_outbox_size(mqtt_client), MQTT_SEND_TIMEOUT);
+    ESP_LOGI(TAG, "Waiting for MQTT publications to be acknowledged");
     time_t mqtt_send_timeout = MILLIS + MQTT_SEND_TIMEOUT;
     while ((mqtt_send_timeout > MILLIS) && /*mqtt_sent_count < mqtt_sensors_count*/ esp_mqtt_client_get_outbox_size(mqtt_client) > 0)
     {
@@ -800,18 +946,29 @@ int mqtt_send()
 #endif
     if (mqtt_state == MQTT_FAILED)
     {
-        ESP_LOGE(TAG, "Send Failed: %d/%d", mqtt_sent_count, mqtt_sensors_count);
+        ESP_LOGE(TAG, "SEND FAILED: acked=%d/%d outbox=%d bytes elapsed=%" PRIu32 " ms",
+                 mqtt_sent_count, mqtt_sensors_count,
+                 esp_mqtt_client_get_outbox_size(mqtt_client),
+                 (uint32_t)MILLIS - mqtt_diag_send_started_ms);
+        mqtt_diag_log_pending();
         goto error;
     }
 
     if (/*mqtt_sent_count < mqtt_sensors_count*/ esp_mqtt_client_get_outbox_size(mqtt_client) > 0)
     {
-        ESP_LOGE(TAG, "Send Timeout: %d/%d", mqtt_sent_count, mqtt_sensors_count);
+        ESP_LOGE(TAG, "SEND TIMEOUT: acked=%d/%d outbox=%d bytes elapsed=%" PRIu32 " ms",
+                 mqtt_sent_count, mqtt_sensors_count,
+                 esp_mqtt_client_get_outbox_size(mqtt_client),
+                 (uint32_t)MILLIS - mqtt_diag_send_started_ms);
+        mqtt_diag_log_pending();
         goto error;
     }
     else
     {
-        ESP_LOGI(TAG, "Send Done: %d msg", mqtt_sent_count);
+        ESP_LOGI(TAG, "SEND DONE: acked=%d/%d outbox=%d bytes elapsed=%" PRIu32 " ms",
+                 mqtt_sent_count, mqtt_sensors_count,
+                 esp_mqtt_client_get_outbox_size(mqtt_client),
+                 (uint32_t)MILLIS - mqtt_diag_send_started_ms);
     }
     xTaskCreate(mqtt_disconnect_task, "mqtt_disconnect_task", 4096, NULL, 5, NULL);
     led_start_pattern(LED_SEND_OK);
@@ -824,7 +981,8 @@ error:
 
 void mqtt_disconnect_task(void *pvParameters)
 {
-    ESP_LOGI(TAG, "Disconnecting MQTT");
+    ESP_LOGI(TAG, "Disconnecting MQTT: state=%d outbox=%d bytes",
+             mqtt_state, mqtt_client ? esp_mqtt_client_get_outbox_size(mqtt_client) : -1);
     mqtt_state = MQTT_DISCONNETED;
     esp_mqtt_client_disconnect(mqtt_client);
     esp_mqtt_client_stop(mqtt_client);
