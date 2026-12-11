@@ -22,7 +22,13 @@ const RULES = [
   [/Configured Linky mode: (\d+)/, (m, s) => { s.linkyMode = +m[1]; }],
   [/Current Linky mode: \d+: (\S+)/, (m, s) => { s.linkyCurrent = m[1]; }],
   [/^Refresh: (\d+)/, (m, s) => { s.refresh = +m[1]; }],
-  [/^Soft RX: (active|inactive)/, (m, s) => { s.softRx = m[1] === "active"; }],
+  [/^Soft RX: (active|inactive)/, (m, s) => {
+    s.softRx = m[1] === "active";
+    // reglage Auto / Toujours / Jamais (firmware V3.4.x et suivants)
+    const r = m.input.match(/setting: (auto|always|never)/);
+    if (r) s.softRxMode = { auto: 0, always: 1, never: 2 }[r[1]];
+  }],
+  [/^Diag: ([01])/, (m, s) => { s.diag = +m[1]; }],
   [/^Skew: (\d+) us \((auto|forced)\)/, (m, s) => { s.skew = +m[1]; s.skewForced = m[2] === "forced"; }],
   [/^Last calibration score: (\d+)\/1000/, (m, s) => { s.calScore = +m[1]; }],
   [/^Bytes: (\d+), parity errors: (\d+), frame errors: (\d+)/, (m, s) => {

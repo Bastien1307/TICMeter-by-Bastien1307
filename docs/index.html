@@ -242,11 +242,31 @@
         <button data-save="labels">Enregistrer</button>
       </div>
       <div class="field-row">
+        <label>Récepteur logiciel du mode standard
+          <select id="set-softrx">
+            <option value="0">Auto : correction seulement si les données arrivent abîmées (recommandé)</option>
+            <option value="1">Toujours</option>
+            <option value="2">Jamais : lecture d'origine, consomme moins</option>
+          </select>
+        </label>
+        <button data-save="softrx">Enregistrer</button>
+      </div>
+      <div class="field-row">
         <label>Retard compensé du récepteur (µs) — laisser 0 pour la calibration automatique
           <input type="number" id="set-skew" min="0" max="60" step="1" value="0">
         </label>
         <button data-save="skew">Enregistrer</button>
       </div>
+    </div>
+    <div class="field-row">
+      <label>Diagnostic des redémarrages (envoie la cause du dernier redémarrage, utile pour un dépannage)
+        <select id="set-diag">
+          <option value="" disabled selected>Inconnu (choisissez puis Enregistrer)</option>
+          <option value="1">Activé</option>
+          <option value="0">Désactivé</option>
+        </select>
+      </label>
+      <button data-save="diag">Enregistrer</button>
     </div>
     <p id="std-unavailable" class="notice hidden">Ce firmware ne propose pas les réglages du mode standard :
       mettez-le à jour (section 3).</p>
@@ -470,6 +490,8 @@ function fillSettings() {
   if (state.linkyMode != null) $("set-linky").value = String(state.linkyMode);
   if (state.refresh != null) $("set-refresh").value = state.refresh;
   if (state.rawLabels != null) $("set-labels").value = state.rawLabels ? "1" : "0";
+  if (state.softRxMode != null) $("set-softrx").value = String(state.softRxMode);
+  if (state.diag != null) $("set-diag").value = String(state.diag);
   if (state.skew != null) $("set-skew").value = state.skewForced ? state.skew : 0;
   if (state.ssid != null) $("set-ssid").value = state.ssid;
   if (state.mqttHost != null) $("set-mqtt-host").value = state.mqttHost;
@@ -828,6 +850,8 @@ const SAVERS = {
     return [`set-refresh ${v}`];
   },
   labels: () => [`set-std-labels ${$("set-labels").value}`],
+  softrx: () => [`set-soft-rx ${$("set-softrx").value}`],
+  diag: () => ($("set-diag").value === "" ? [] : [`set-diag ${$("set-diag").value}`]),
   skew: () => {
     const v = Math.min(60, Math.max(0, parseInt($("set-skew").value, 10) || 0));
     return [`set-rx-skew ${v}`];
