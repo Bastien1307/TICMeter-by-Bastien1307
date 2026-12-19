@@ -35,6 +35,8 @@ const RULES = [
     s.rxBytes = +m[1]; s.rxParity = +m[2]; s.rxFrame = +m[3];
   }],
   [/^STD labels: (raw|cleaned)/, (m, s) => { s.rawLabels = m[1] === "raw"; }],
+  // reglage du diagnostic des redemarrages (soft-rx-stats, V3.4.16 et suivants)
+  [/^Diag: ([01])/, (m, s) => { s.diag = +m[1]; }],
   [/^SSID: (.*)$/, (m, s) => { s.ssid = m[1]; }],
   // clés Tuya : on ne garde que leur présence, jamais leur valeur
   [/^Device UUID: ?(.*)$/, (m, s) => { s.tuyaUuid = m[1].trim().length > 0; }],

@@ -1,0 +1,108 @@
+{
+  "_note": "Versions publiees, proposees par la page avec ?last. A completer a chaque publication (la plus recente en tete).",
+  "versions": [
+    {
+      "version": "V3.4.15-std",
+      "date": "2026-11-28",
+      "notes": "https://github.com/Bastien1307/TICMeter-by-Bastien1307/releases/tag/V3.4.15-std",
+      "parts": [
+        {
+          "path": "V3.4.15-std/partition-table.bin",
+          "offset": 32768
+        },
+        {
+          "path": "V3.4.15-std/ota_data_initial.bin",
+          "offset": 65536
+        },
+        {
+          "path": "V3.4.15-std/storage.bin",
+          "offset": 94208
+        },
+        {
+          "path": "V3.4.15-std/TICMeter.bin",
+          "offset": 196608
+        }
+      ]
+    },
+    {
+      "version": "V3.4.14-std",
+      "date": "2026-11-28",
+      "notes": "https://github.com/Bastien1307/TICMeter-by-Bastien1307/releases/tag/V3.4.14-std",
+      "parts": [
+        {
+          "path": "V3.4.14-std/partition-table.bin",
+          "offset": 32768
+        },
+        {
+          "path": "V3.4.14-std/ota_data_initial.bin",
+          "offset": 65536
+        },
+        {
+          "path": "V3.4.14-std/storage.bin",
+          "offset": 94208
+        },
+        {
+          "path": "V3.4.14-std/TICMeter.bin",
+          "offset": 196608
+        }
+      ]
+    },
+    {
+      "version": "V3.4.10-std",
+      "date": "2026-10-11",
+      "notes": "https://github.com/Bastien1307/TICMeter-by-Bastien1307/releases/tag/V3.4.10-std",
+      "parts": [
+        {
+          "path": "V3.4.10-std/ota_data_initial.bin",
+          "offset": 65536
+        },
+        {
+          "path": "V3.4.10-std/storage.bin",
+          "offset": 94208
+        },
+        {
+          "path": "V3.4.10-std/TICMeter.bin",
+          "offset": 196608
+        }
+      ]
+    },
+    {
+      "version": "V3.4.7-std",
+      "date": "2026-10-04",
+      "notes": "https://github.com/Bastien1307/TICMeter-by-Bastien1307/releases/tag/V3.4.7-std",
+      "parts": [
+        {
+          "path": "V3.4.7-std/ota_data_initial.bin",
+          "offset": 65536
+        },
+        {
+          "path": "V3.4.7-std/storage.bin",
+          "offset": 94208
+        },
+        {
+          "path": "V3.4.7-std/TICMeter.bin",
+          "offset": 196608
+        }
+      ]
+    },
+    {
+      "version": "V3.3.1-std",
+      "date": "2026-09-26",
+      "notes": "https://github.com/Bastien1307/TICMeter-by-Bastien1307/releases/tag/V3.3.1-std",
+      "parts": [
+        {
+          "path": "V3.3.1-std/ota_data_initial.bin",
+          "offset": 65536
+        },
+        {
+          "path": "V3.3.1-std/storage.bin",
+          "offset": 94208
+        },
+        {
+          "path": "V3.3.1-std/TICMeter.bin",
+          "offset": 196608
+        }
+      ]
+    }
+  ]
+}

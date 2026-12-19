@@ -172,6 +172,23 @@
   <section class="card hidden" id="update-card">
     <h2>3. Mise à jour</h2>
     <p id="upd-summary" class="muted">Recherche de la dernière version…</p>
+    <!-- Choix du firmware : visible seulement avec ?beta (fichier) ou ?last (anciennes versions) -->
+    <div id="upd-source" class="hidden" style="margin:8px 0 12px">
+      <div class="row" id="upd-src-row" style="gap:18px">
+        <style>#upd-src-row label{display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin:0;cursor:pointer}#upd-src-row input{width:auto;margin:0}</style>
+        <label><input type="radio" name="upd-src" value="latest" checked> <span>Dernière version</span></label>
+        <label id="upd-src-last-l" class="hidden"><input type="radio" name="upd-src" value="last"> <span>Version précédente</span></label>
+        <label id="upd-src-file-l" class="hidden"><input type="radio" name="upd-src" value="file"> <span>Fichier firmware (test)</span></label>
+      </div>
+      <div class="row hidden" id="upd-last-row" style="margin-top:6px">
+        <select id="upd-last-select"></select>
+      </div>
+      <div class="row hidden" id="upd-file-row" style="margin-top:6px">
+        <input type="file" id="upd-file" accept=".bin">
+        <span class="muted" id="upd-file-info"></span>
+      </div>
+      <p class="muted hidden" id="upd-file-help" style="font-size:.85rem">Fichier <code>TICMeter.bin</code> de test fourni par Bastien1307 (application seule, la configuration et l'appairage sont gardés).</p>
+    </div>
     <div class="row">
       <button id="btn-backup">Sauvegarder la flash (4 Mo)</button>
       <button class="primary" id="btn-update" disabled>Mettre à jour</button>
@@ -357,6 +374,13 @@ let port = null;
 let link = null;          // console série
 let busy = false;         // flash en cours
 let manifest = null;
+// options cachées de la page : ?beta = firmware choisi dans un fichier, ?last = anciennes versions publiées
+const urlParams = new URLSearchParams(location.search);
+const OPT_BETA = urlParams.has("beta");
+const OPT_LAST = urlParams.has("last");
+let versions = [];        // versions publiées (firmware/versions.json), pour ?last
+const APP_OFFSET = 0x30000;     // TICMeter.bin (partition ota_0)
+const APP_MAX = 0x1db000;       // taille de la partition application
 let state = {};
 let consoleOk = false;
 let backupDone = false;
@@ -521,6 +545,53 @@ async function loadManifest() {
   renderUpdate();
 }
 
+// ---------------------------------------------------------------- mise à jour : choix du firmware (?beta, ?last)
+async function initSource() {
+  if (!OPT_BETA && !OPT_LAST) return;
+  $("upd-source").classList.remove("hidden");
+  $("upd-src-file-l").classList.toggle("hidden", !OPT_BETA);
+  $("upd-src-last-l").classList.toggle("hidden", !OPT_LAST);
+  if (OPT_LAST) {
+    try {
+      const r = await fetch("firmware/versions.json", { cache: "no-cache" });
+      versions = (await r.json()).versions || [];
+    } catch (e) {
+      log(tr("Liste des versions illisible : ", "Cannot read the version list: ") + e.message, "err");
+    }
+    $("upd-last-select").innerHTML = versions.map((v, i) =>
+      `<option value="${i}">${v.version} (${v.date})</option>`).join("");
+  }
+  document.querySelectorAll('input[name="upd-src"]').forEach((r) => (r.onchange = renderSource));
+  $("upd-file").onchange = showFileVersion;
+  renderSource();
+}
+
+// version lue dans le fichier choisi, affichee a cote du bouton
+async function showFileVersion() {
+  const f = $("upd-file").files[0];
+  $("upd-file-info").textContent = "";
+  if (f) {
+    const head = new Uint8Array(await f.slice(0, 0x50).arrayBuffer());
+    const ver = head[0] === 0xE9 ? new TextDecoder().decode(head.slice(0x30, 0x50)).replace(/\0.*$/s, "") : "";
+    $("upd-file-info").textContent = ver ? tr(`Version du fichier : ${ver}`, `File version: ${ver}`)
+      : tr("Version illisible : ce n'est sans doute pas un TICMeter.bin.", "Unreadable version: probably not a TICMeter.bin.");
+  }
+  renderUpdate();
+}
+
+function sourceChoice() {
+  const r = document.querySelector('input[name="upd-src"]:checked');
+  return r ? r.value : "latest";
+}
+
+function renderSource() {
+  const src = sourceChoice();
+  $("upd-last-row").classList.toggle("hidden", src !== "last");
+  $("upd-file-row").classList.toggle("hidden", src !== "file");
+  $("upd-file-help").classList.toggle("hidden", src !== "file");
+  renderUpdate();
+}
+
 function renderUpdate() {
   if (!manifest) return;
   const cur = state.version;
@@ -536,6 +607,14 @@ function renderUpdate() {
   $("upd-summary").classList.remove("muted");
   $("btn-update").disabled = busy || !port;
   $("btn-update").textContent = cmp === 0 ? tr("Réinstaller", "Reinstall") : tr("Mettre à jour", "Update");
+  const src = sourceChoice();
+  if (src === "file") {
+    $("btn-update").textContent = tr("Installer ce fichier", "Install this file");
+    $("btn-update").disabled = busy || !port || !$("upd-file").files[0];
+  } else if (src === "last") {
+    $("btn-update").textContent = tr("Installer cette version", "Install this version");
+    $("btn-update").disabled = busy || !port || !versions.length;
+  }
 }
 
 // ---------------------------------------------------------------- progression recopiée dans la section 2
@@ -690,6 +769,9 @@ async function waitAfterReboot() {
     if (consoleOk) break;
     await sleep(3000);
   }
+  // juste apres le demarrage, les commandes qui suivent "info" restent parfois sans reponse :
+  // seconde lecture complete quelques secondes plus tard (mode, reglages, diagnostic)
+  if (consoleOk) { await sleep(5000); await queryAll(); }
   return consoleOk;
 }
 
@@ -818,15 +900,49 @@ async function update() {
     "You have not backed up the flash during this session.\n\n"
     + "Updating keeps the settings, but a backup lets you go back exactly.\n\n"
     + "Continue without a backup?"))) return;
+  const src = sourceChoice();
+  if (src === "file") { await updateFromFile(); return; }
+  let cible = manifest;
+  if (src === "last") {
+    cible = versions[Number($("upd-last-select").value)];
+    if (!cible) return;
+    if (!confirm(tr(`Installer l'ancienne version ${cible.version} ?`, `Install the older version ${cible.version}?`))) return;
+  }
   setProgress(tr("Téléchargement du firmware…", "Downloading the firmware…"), 0);
   const files = [];
-  for (const p of manifest.parts) {
+  for (const p of cible.parts) {
     const r = await fetch("firmware/" + p.path, { cache: "no-cache" });
     if (!r.ok) { $("flash-result").innerHTML = `<p class="notice err">${tr("Téléchargement impossible", "Download failed")} : ${p.path}</p>`; return; }
     files.push({ data: new Uint8Array(await r.arrayBuffer()), address: p.offset });
   }
-  await writeFiles(files, tr(`Mise à jour vers ${manifest.version}`, `Update to ${manifest.version}`),
-    () => countUpdate(manifest.version));
+  await writeFiles(files, tr(`Mise à jour vers ${cible.version}`, `Update to ${cible.version}`),
+    () => countUpdate(cible.version));
+}
+
+// ?beta : application seule (TICMeter.bin) lue dans un fichier, plus ota_data_initial de la dernière
+// version pour démarrer sur ota_0 même si le module tourne sur ota_1 (après une mise à jour Zigbee)
+async function updateFromFile() {
+  const f = $("upd-file").files[0];
+  if (!f) return;
+  const data = new Uint8Array(await f.arrayBuffer());
+  const err = (m) => ($("flash-result").innerHTML = `<p class="notice err">${m}</p>`);
+  if (data.length === FLASH_SIZE) return err(tr("Ce fichier est une sauvegarde complète : utiliser « Restaurer une sauvegarde ».", "This file is a full backup: use \u201cRestore a backup\u201d."));
+  if (data.length < 0x10000 || data.length > APP_MAX) return err(tr(`Taille inattendue (${data.length} octets) : ce n'est pas un firmware TICMeter.bin.`, `Unexpected size (${data.length} bytes): not a TICMeter.bin firmware.`));
+  if (data[0] !== 0xE9) return err(tr("Ce fichier n'est pas une image de firmware ESP32 (octet 0xE9 attendu au début).", "This file is not an ESP32 firmware image (0xE9 expected first)."));
+  // version lue dans la description de l'application (esp_app_desc_t, 32 octets après l'en-tête)
+  const ver = new TextDecoder().decode(data.slice(0x30, 0x50)).replace(/\0.*$/s, "");
+  if (!confirm(tr(`Installer le fichier ${f.name}${ver ? ` (version ${ver})` : ""} ?\n\nFirmware de test, non publié.`,
+    `Install the file ${f.name}${ver ? ` (version ${ver})` : ""}?\n\nTest firmware, not released.`))) return;
+  const otaPart = manifest.parts.find((p) => p.offset === 0x10000);
+  const files = [];
+  if (otaPart) {
+    const r = await fetch("firmware/" + otaPart.path, { cache: "no-cache" });
+    if (!r.ok) return err(tr("Téléchargement impossible", "Download failed") + " : " + otaPart.path);
+    files.push({ data: new Uint8Array(await r.arrayBuffer()), address: otaPart.offset });
+  }
+  files.push({ data, address: APP_OFFSET });
+  log(tr(`Firmware de test : ${f.name} (${data.length} octets, ${ver || "version inconnue"})`, `Test firmware: ${f.name} (${data.length} bytes, ${ver || "unknown version"})`));
+  await writeFiles(files, tr(`Installation de ${ver || f.name}`, `Install of ${ver || f.name}`), () => countUpdate((ver || "fichier") + "-beta"));
 }
 
 async function restore() {
@@ -955,6 +1071,7 @@ function setLang(l) {
 $("btn-lang").onclick = () => setLang(lang === "en" ? "fr" : "en");
 setLang(lang);
 loadManifest();
+initSource();
 countEvent("visites");
 </script>
 </body>
