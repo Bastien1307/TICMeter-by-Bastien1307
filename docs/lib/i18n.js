@@ -55,6 +55,8 @@ const EN = {
     "Each setting is stored in the TICMeter as soon as you click \"Save\". Then restart the TICMeter to apply it.",
   "Mode de communication": "Communication mode",
   "Enregistrer": "Save",
+  "Diagnostic (pour un dépannage) : envoie la cause du dernier redémarrage et d'un éventuel plantage, l'état du récepteur TIC, les lectures et le réseau Zigbee, et active des journaux MQTT détaillés":
+    "Diagnostics (for troubleshooting): sends the cause of the last restart and of any crash, the TIC receiver status, Zigbee reads and network, and enables detailed MQTT logs",
   "Mode TIC du Linky": "Linky TIC mode",
   "Automatique": "Automatic",
   "Historique": "Historical",
