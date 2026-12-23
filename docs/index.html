@@ -250,6 +250,14 @@
       <button data-save="refresh">Enregistrer</button>
     </div>
 
+    <div class="field-row hidden" id="pair-row">
+      <label>Appairage Zigbee
+        <span class="muted">Activez d'abord l'appairage dans votre solution domotique. Même effet que l'appui de 3 secondes sur le bouton du TICMeter.</span>
+      </label>
+      <button id="btn-pair">Appairer en Zigbee</button>
+    </div>
+    <div id="pair-result"></div>
+
     <div id="std-settings">
       <div class="field-row">
         <label>Libellés du mode standard (tarif, contrat)
@@ -531,6 +539,7 @@ function fillSettings() {
     tuyaOpt.disabled = !hasTuya;
     tuyaOpt.textContent = hasTuya ? "Tuya" : tr("Tuya (indisponible : ce TICMeter n'a pas de clés Tuya)", "Tuya (unavailable: this TICMeter has no Tuya keys)");
   }
+  if (state.mode != null) $("pair-row").classList.toggle("hidden", state.mode !== 4);
   const hasStd = state.softRx != null;
   $("std-settings").classList.toggle("hidden", !hasStd);
   $("std-unavailable").classList.toggle("hidden", hasStd);
@@ -732,6 +741,8 @@ async function disconnect() {
   $("btn-disconnect").classList.add("hidden");
   for (const id of ["status-card", "update-card", "settings-card", "log-card", "console-missing"]) $(id).classList.add("hidden");
   $("conn-status").textContent = tr("Non connecté", "Not connected");
+  $("pair-row").classList.add("hidden");
+  $("pair-result").innerHTML = "";
   updateTopbar();
 }
 
@@ -997,6 +1008,69 @@ async function save(kind) {
   await queryAll();
 }
 
+// ---------------------------------------------------------------- appairage Zigbee
+// La commande "pairing" fait comme l'appui de 3 s : données Zigbee effacées, deux redémarrages, puis
+// recherche du réseau. On suit le journal en rouvrant le port à chaque disparition. Pas de reconnect() ici :
+// il redémarre un TICMeter muet, ce qui couperait la recherche en cours.
+const PAIR_TIMEOUT = 180000;
+async function pairZigbee() {
+  if (!link || busy || rebooting) return;
+  const show = (cls, text) => { $("pair-result").innerHTML = `<p class="notice ${cls}">${text}</p>`; };
+  if (!consoleOk) {
+    show("err", tr("La console ne répond pas : redémarrez le TICMeter (section 1).", "The console does not answer: restart the TICMeter (section 1)."));
+    return;
+  }
+  if (!confirm(tr("Appairer le TICMeter en Zigbee ?\n\nSon appairage actuel sera effacé et il redémarrera. "
+    + "Vérifiez que l'appairage est activé dans votre solution domotique.",
+    "Pair the TICMeter over Zigbee?\n\nIts current pairing will be erased and it will restart. "
+    + "Check that pairing is enabled in your home automation system."))) return;
+  rebooting = true;
+  $("btn-pair").disabled = true;
+  stopWaitBar();
+  let joined = false;
+  const watch = (line) => { if (/Joined network successfully/.test(line)) joined = true; };
+  const t0 = Date.now();
+  const tick = () => show("", tr(`Appairage en cours… (${Math.round((Date.now() - t0) / 1000)} s sur ${PAIR_TIMEOUT / 1000} au plus)`,
+    `Pairing… (${Math.round((Date.now() - t0) / 1000)} s of ${PAIR_TIMEOUT / 1000} at most)`));
+  tick();
+  const timer = setInterval(tick, 1000);
+  try {
+    link.listeners.add(watch);
+    await link.command("pairing", 300);
+    while (port && !joined && Date.now() - t0 < PAIR_TIMEOUT) {
+      if (!link || !port.readable) {
+        if (link) { await link.close(); link = null; }
+        const ports = await navigator.serial.getPorts();
+        for (const p of [port, ...ports.filter((q) => q !== port && q.getInfo().usbVendorId === ESPRESSIF_VID)]) {
+          if (!p) continue;
+          const l = new SerialLink(p);
+          l.listeners.add(watch);
+          try { await l.open(); port = p; link = l; break; } catch { /* pas encore revenu */ }
+        }
+      }
+      await sleep(500);
+    }
+  } catch (e) {
+    log(tr("Erreur : ", "Error: ") + (e.message || e), "var(--err)");
+  } finally {
+    clearInterval(timer);
+    link?.listeners.delete(watch);
+    rebooting = false;
+    $("btn-pair").disabled = false;
+  }
+  if (!port) { $("pair-result").innerHTML = ""; return; }   // déconnecté pendant l'attente
+  if (joined) {
+    show("ok", tr("TICMeter appairé : il a rejoint le réseau Zigbee.", "TICMeter paired: it joined the Zigbee network."));
+    await sleep(3000);
+    if (link) await queryAll();
+  } else {
+    show("err", tr("Pas de réseau Zigbee rejoint en 3 minutes. Le TICMeter continue de chercher : vérifiez que l'appairage est activé, "
+      + "ou copiez le journal ci-dessous pour un dépannage.",
+      "No Zigbee network joined within 3 minutes. The TICMeter keeps searching: check that pairing is enabled, "
+      + "or copy the log below for troubleshooting."));
+  }
+}
+
 // ---------------------------------------------------------------- branchements
 if (!("serial" in navigator)) {
   $("unsupported").classList.remove("hidden");
@@ -1026,6 +1100,7 @@ function updateTopbar() {
 $("btn-refresh").onclick = queryAll;
 $("btn-reboot-console").onclick = () => rebootAndWait($("flash-result"));
 $("btn-reboot").onclick = () => rebootAndWait($("settings-result"));
+$("btn-pair").onclick = pairZigbee;
 $("btn-backup").onclick = backup;
 $("btn-update").onclick = update;
 $("btn-restore").onclick = restore;

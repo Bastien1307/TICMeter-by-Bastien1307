@@ -58,6 +58,10 @@ const EN = {
   "Diagnostic (pour un dépannage) : envoie la cause du dernier redémarrage et d'un éventuel plantage, l'état du récepteur TIC, les lectures et le réseau Zigbee, et active des journaux MQTT détaillés":
     "Diagnostics (for troubleshooting): sends the cause of the last restart and of any crash, the TIC receiver status, Zigbee reads and network, and enables detailed MQTT logs",
   "Mode TIC du Linky": "Linky TIC mode",
+  "Appairage Zigbee": "Zigbee pairing",
+  "Activez d'abord l'appairage dans votre solution domotique. Même effet que l'appui de 3 secondes sur le bouton du TICMeter.":
+    "First enable pairing in your home automation system. Same effect as pressing the TICMeter button for 3 seconds.",
+  "Appairer en Zigbee": "Pair over Zigbee",
   "Automatique": "Automatic",
   "Historique": "Historical",
   "Intervalle entre deux envois (secondes, 30 minimum)": "Interval between two sends (seconds, 30 minimum)",
