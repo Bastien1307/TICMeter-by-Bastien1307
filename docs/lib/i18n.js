@@ -94,6 +94,7 @@ const EN = {
 
 // Attributs (placeholder, title)
 const EN_ATTR = {
+  "Recharger la dernière version de la page": "Reload the latest version of the page",
   "Commande (ex. help, linky-print 0, soft-rx-stats)": "Command (e.g. help, linky-print 0, soft-rx-stats)",
   "Ce firmware est gratuit : un café si vous le souhaitez (choisir « Entre proches » sur PayPal)":
     "This firmware is free: a coffee if you wish (pick \"Friends and family\" on PayPal)",

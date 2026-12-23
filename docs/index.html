@@ -56,6 +56,7 @@
       height: 260px; overflow: auto; padding: 10px; border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
     details > summary { cursor: pointer; font-weight: 600; }
     footer { color: var(--muted); font-size: .85rem; text-align: center; margin-top: 28px; }
+    #btn-page-version { border: 0; background: none; color: inherit; padding: 6px 10px; text-decoration: underline dotted; }
     a { color: var(--accent); }
     .muted { color: var(--muted); }
     @media (max-width: 520px) { .field-row { grid-template-columns: 1fr; } }
@@ -348,6 +349,7 @@
     TICMeter est un produit <a href="https://gammatroniques.fr" target="_blank" rel="noopener">GammaTroniques</a>,
     qui n'est pas responsable de cette version.
     Mise à jour par <a href="https://github.com/espressif/esptool-js" target="_blank" rel="noopener">esptool-js</a> (Espressif, Apache 2.0).
+    <div><button type="button" id="btn-page-version" title="Recharger la dernière version de la page"></button></div>
   </footer>
 </main>
 
@@ -384,6 +386,8 @@ let port = null;
 let link = null;          // console série
 let busy = false;         // flash en cours
 let manifest = null;
+// version de la page (pas du firmware) : à augmenter à chaque modification publiée de docs/
+const PAGE_VERSION = "v1.0.0";
 // options cachées de la page : ?beta = firmware choisi dans un fichier, ?last = anciennes versions publiées
 const urlParams = new URLSearchParams(location.search);
 const OPT_BETA = urlParams.has("beta");
@@ -1101,6 +1105,27 @@ $("btn-refresh").onclick = queryAll;
 $("btn-reboot-console").onclick = () => rebootAndWait($("flash-result"));
 $("btn-reboot").onclick = () => rebootAndWait($("settings-result"));
 $("btn-pair").onclick = pairZigbee;
+// clic sur la version : retélécharge la page et ses scripts sans passer par le cache, puis recharge.
+// Le navigateur garde une copie par adresse : la page simple et ?beta peuvent être de versions différentes.
+$("btn-page-version").textContent = `Page ${PAGE_VERSION}`;
+$("btn-page-version").onclick = async () => {
+  const btn = $("btn-page-version");
+  if (busy || rebooting) {
+    alert(tr("Une opération est en cours sur le TICMeter : attendez qu'elle soit terminée.", "The TICMeter is busy: wait until the operation is finished."));
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const files = [location.href.split("#")[0], ...["esptool-bundle", "md5", "i18n", "parse"].map((f) => `lib/${f}.js`)];
+    const res = await Promise.all(files.map((f) => fetch(f, { cache: "reload" })));
+    if (res.some((r) => !r.ok)) throw new Error("HTTP");
+    // une opération a pu démarrer pendant le téléchargement
+    if (!busy && !rebooting) location.reload();
+  } catch {
+    alert(tr("Le serveur ne répond pas : la page n'a pas été rechargée.", "The server does not answer: the page was not reloaded."));
+  }
+  btn.disabled = false;
+};
 $("btn-backup").onclick = backup;
 $("btn-update").onclick = update;
 $("btn-restore").onclick = restore;
