@@ -251,12 +251,13 @@
       <button data-save="refresh">Enregistrer</button>
     </div>
 
-    <div class="field-row hidden" id="pair-row">
+    <div class="field-row" id="pair-row">
       <label>Appairage Zigbee
         <span class="muted">Activez d'abord l'appairage dans votre solution domotique. Même effet que l'appui de 3 secondes sur le bouton du TICMeter.</span>
       </label>
-      <button id="btn-pair">Appairer en Zigbee</button>
+      <button id="btn-pair" disabled>Appairer en Zigbee</button>
     </div>
+    <p class="muted" id="pair-why" style="font-size:.85rem"></p>
     <div id="pair-result"></div>
 
     <div id="std-settings">
@@ -387,7 +388,7 @@ let link = null;          // console série
 let busy = false;         // flash en cours
 let manifest = null;
 // version de la page (pas du firmware) : à augmenter à chaque modification publiée de docs/
-const PAGE_VERSION = "v1.0.0";
+const PAGE_VERSION = "v1.0.1";
 // options cachées de la page : ?beta = firmware choisi dans un fichier, ?last = anciennes versions publiées
 const urlParams = new URLSearchParams(location.search);
 const OPT_BETA = urlParams.has("beta");
@@ -398,6 +399,7 @@ const APP_MAX = 0x1db000;       // taille de la partition application
 let state = {};
 let consoleOk = false;
 let backupDone = false;
+let reading = false;      // lecture des réglages en cours
 let rebooting = false;
 let rebootNeeded = false; // un réglage enregistré attend un redémarrage    // redémarrage attendu : le port USB va disparaître puis revenir
 
@@ -543,7 +545,7 @@ function fillSettings() {
     tuyaOpt.disabled = !hasTuya;
     tuyaOpt.textContent = hasTuya ? "Tuya" : tr("Tuya (indisponible : ce TICMeter n'a pas de clés Tuya)", "Tuya (unavailable: this TICMeter has no Tuya keys)");
   }
-  if (state.mode != null) $("pair-row").classList.toggle("hidden", state.mode !== 4);
+  updatePair();
   const hasStd = state.softRx != null;
   $("std-settings").classList.toggle("hidden", !hasStd);
   $("std-unavailable").classList.toggle("hidden", hasStd);
@@ -668,11 +670,31 @@ function stopWaitBar() {
 
 // ---------------------------------------------------------------- connexion
 async function queryAll() {
+  reading = true;
+  updatePair();
+  try { await readAll(); } finally { reading = false; updatePair(); }
+}
+
+// Ligne "Appairage Zigbee" : toujours visible, bouton grisé avec la raison quand il ne peut pas servir
+function updatePair() {
+  let why = "";
+  if (reading || rebooting) why = tr("Lecture du TICMeter en cours…", "Reading the TICMeter…");
+  else if (!consoleOk || state.mode == null) why = tr("Mode de communication non lu : redémarrez le TICMeter (section 1).", "Communication mode not read: restart the TICMeter (section 1).");
+  else if (state.mode !== 4) why = tr("Le TICMeter n'est pas en mode Zigbee : choisissez « Zigbee » dans « Mode de communication », enregistrez, puis redémarrez-le.",
+    "The TICMeter is not in Zigbee mode: choose \"Zigbee\" in \"Communication mode\", save, then restart it.");
+  $("btn-pair").disabled = why !== "";
+  $("pair-why").textContent = why;
+  $("pair-why").classList.toggle("hidden", !why);
+}
+
+async function readAll() {
   const info = await link.command("info", 900);
   consoleOk = info.some((l) => /App version:/.test(l));
   $("console-missing").classList.toggle("hidden", consoleOk);
   if (!consoleOk) { renderStatus(); return; }
   for (const c of ["get-mode", "get-linky-mode", "get-refresh", "get-wifi", "get-mqtt", "get-tuya"]) await link.command(c, 500);
+  // réponse parfois mélangée à une ligne du journal : deuxième lecture du mode
+  if (state.mode == null) await link.command("get-mode", 1200);
   const rx = await link.command("soft-rx-stats", 700);
   if (!rx.some((l) => /^Soft RX:/.test(l))) { state.softRx = undefined; }
   renderStatus();
@@ -745,7 +767,6 @@ async function disconnect() {
   $("btn-disconnect").classList.add("hidden");
   for (const id of ["status-card", "update-card", "settings-card", "log-card", "console-missing"]) $(id).classList.add("hidden");
   $("conn-status").textContent = tr("Non connecté", "Not connected");
-  $("pair-row").classList.add("hidden");
   $("pair-result").innerHTML = "";
   updateTopbar();
 }
@@ -755,6 +776,7 @@ async function disconnect() {
 async function waitAfterReboot() {
   rebootNeeded = false;
   state = {};
+  updatePair();
   stopWaitBar();
   renderStatus();
   $("wait-reading").classList.remove("hidden");
@@ -778,7 +800,7 @@ async function waitAfterReboot() {
     }
   }
   rebooting = false;
-  if (!back) { stopWaitBar(); return false; }
+  if (!back) { stopWaitBar(); updatePair(); return false; }
   stopWaitBar();
   await sleep(ready ? 1000 : 0);
   for (let i = 0; i < 3; i++) {
@@ -1060,7 +1082,7 @@ async function pairZigbee() {
     clearInterval(timer);
     link?.listeners.delete(watch);
     rebooting = false;
-    $("btn-pair").disabled = false;
+    updatePair();
   }
   if (!port) { $("pair-result").innerHTML = ""; return; }   // déconnecté pendant l'attente
   if (joined) {
